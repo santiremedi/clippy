@@ -38,7 +38,7 @@ const GRIP: f32 = 8.0;
 const GRIP_OUT: f32 = 7.0;
 /// Cuadradito de cada esquina de arriba de un clip (los fundidos): su lado y a cuánto del borde está su centro.
 const CORNER: f32 = 7.0;
-const CORNER_IN: f32 = 4.0;
+pub(super) const CORNER_IN: f32 = 4.0;
 /// Lado de la zona que agarra una esquina, centrada en su cuadradito.
 const FADE_GRIP: f32 = 16.0;
 /// Una esquina toca a la vecina si está a menos de esto en pantalla (un hueco que no se ve).
