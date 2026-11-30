@@ -32,8 +32,10 @@ const GUTTER: f32 = 108.0;
 const RULER_H: f32 = 26.0;
 
 const LANE_GAP: f32 = 6.0;
-/// Lo menos que mide una pista para que su nombre y su botón (ojo o parlante) no toquen los de la de al lado.
+/// Lo menos que mide una pista para que su nombre y su botón (ojo o parlante) no toquen los de la de al lado, y lo
+/// menos para que no se encimen (más bajas, en una ventana muy baja con muchas pistas, no se dibujan).
 const LANE_FIT: f32 = ICON_TOGGLE - LANE_GAP;
+const LANE_TIGHT: f32 = 10.0;
 /// Alto de la barra de herramientas de la línea de tiempo y aire hasta las pistas.
 const TOOLBAR_H: f32 = 40.0;
 const TOOLBAR_GAP: f32 = 6.0;
@@ -702,8 +704,8 @@ impl EditorApp {
             let t = &self.tracks[ti];
             let row = Rect::from_x_y_ranges(g.x_range(), yr);
             // Solo en una ventana tan baja que la línea de tiempo no llega a su mínimo: sin lugar para el nombre y el botón,
-            // no se dibujan (encimados con los de la pista de al lado no se podrían usar).
-            let fits = row.height() >= LANE_FIT;
+            // no se dibujan (encimados con los de la pista de al lado no se podrían leer ni tocar).
+            let fits = row.height() >= LANE_TIGHT;
             let removable = t.kind == TrackKind::Audio || !one_video;
             ui.interact(row, ui.id().with(("track", t.id)), Sense::click()).context_menu(|ui| {
                 let b = ui
