@@ -1,6 +1,7 @@
 //! Estilo compartido (blanco y negro) y widgets propios para ajustes y editor.
 //! Los botones se dibujan a mano para que el texto quede siempre centrado.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use std::sync::Arc;
@@ -120,17 +121,21 @@ pub fn bold() -> FontFamily {
 }
 
 pub fn setup_style(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let mut bold = Vec::new();
-    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\seguisb.ttf") {
-        fonts.font_data.insert("segoe-sb".into(), egui::FontData::from_owned(b).tweak(segoe_tweak()));
-        bold.push("segoe-sb".to_string());
-    }
-    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(b).tweak(segoe_tweak()));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
-    }
-    bold.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    // Solo fuentes de Windows: las que trae egui pesaban 1,4 MB en el exe y nunca se veían.
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    let mut fonts = egui::FontDefinitions::empty();
+    let mut add = |name: &str, file: &str, tweak: egui::FontTweak| {
+        let data = std::fs::read(dir.join(file)).ok()?;
+        fonts.font_data.insert(name.into(), egui::FontData::from_owned(data).tweak(tweak));
+        Some(name.to_string())
+    };
+    // Arial, solo si no se puede leer Segoe UI: sin ninguna fuente, egui no dibuja texto.
+    let regular: Vec<String> =
+        add("segoe", "segoeui.ttf", segoe_tweak()).or_else(|| add("arial", "arial.ttf", egui::FontTweak::default())).into_iter().collect();
+    let bold: Vec<String> = add("segoe-sb", "seguisb.ttf", segoe_tweak()).into_iter().chain(regular.iter().cloned()).collect();
+    fonts.families.insert(FontFamily::Proportional, regular.clone());
+    // egui pide la monoespaciada aunque Clippy no la use.
+    fonts.families.insert(FontFamily::Monospace, regular);
     fonts.families.insert(self::bold(), bold);
     ctx.set_fonts(fonts);
 
