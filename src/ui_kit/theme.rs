@@ -121,22 +121,24 @@ pub fn bold() -> FontFamily {
 }
 
 pub fn setup_style(ctx: &egui::Context) {
-    // Solo fuentes de Windows: las que trae egui pesaban 1,4 MB en el exe y nunca se veían.
-    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    // Solo fuentes de Windows: las que trae egui pesaban 1,4 MB en el exe.
     let mut fonts = egui::FontDefinitions::empty();
-    let mut add = |name: &str, file: &str, tweak: egui::FontTweak| {
-        let data = std::fs::read(dir.join(file)).ok()?;
-        fonts.font_data.insert(name.into(), egui::FontData::from_owned(data).tweak(tweak));
-        Some(name.to_string())
+    let mut add = |file: &str, tweak: egui::FontTweak| {
+        let data = windows_font(file)?;
+        fonts.font_data.insert(file.into(), egui::FontData::from_static(data).tweak(tweak));
+        Some(file.to_string())
     };
     // Arial, solo si no se puede leer Segoe UI: sin ninguna fuente, egui no dibuja texto.
-    let regular: Vec<String> =
-        add("segoe", "segoeui.ttf", segoe_tweak()).or_else(|| add("arial", "arial.ttf", egui::FontTweak::default())).into_iter().collect();
-    let bold: Vec<String> = add("segoe-sb", "seguisb.ttf", segoe_tweak()).into_iter().chain(regular.iter().cloned()).collect();
+    let main = add("segoeui.ttf", segoe_tweak()).or_else(|| add("arial.ttf", egui::FontTweak::default()));
+    let bold = add("seguisb.ttf", segoe_tweak());
+    // Para nombres de clips, carpetas, juegos y micrófonos con lo que Segoe UI no tiene: emojis y símbolos, chino y
+    // japonés, coreano, tailandés y alfabetos de la India.
+    let rest = ["seguisym.ttf", "msyh.ttc", "malgun.ttf", "LeelawUI.ttf", "Nirmala.ttc"].map(|f| add(f, egui::FontTweak::default()));
+    let regular: Vec<String> = main.into_iter().chain(rest.into_iter().flatten()).collect();
     fonts.families.insert(FontFamily::Proportional, regular.clone());
     // egui pide la monoespaciada aunque Clippy no la use.
-    fonts.families.insert(FontFamily::Monospace, regular);
-    fonts.families.insert(self::bold(), bold);
+    fonts.families.insert(FontFamily::Monospace, regular.clone());
+    fonts.families.insert(self::bold(), bold.into_iter().chain(regular).collect());
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.style()).clone();
@@ -181,6 +183,27 @@ pub fn setup_style(ctx: &egui::Context) {
 
 /// Segoe UI dibuja las letras un poco bajas dentro de su línea: subirlas un poco para que el texto
 /// quede centrado en botones, selectores y campos.
+/// Una fuente de `%WINDIR%\Fonts` mapeada en memoria mientras corre Clippy: Windows lee solo lo que se usa y lo
+/// comparte con los demás programas, así que los respaldos grandes (chino y coreano pesan 20 MB) casi no gastan RAM.
+fn windows_font(file: &str) -> Option<&'static [u8]> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Storage::FileSystem::{CreateFileW, GetFileSizeEx, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING};
+    use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY};
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()));
+    let path = HSTRING::from(dir.join("Fonts").join(file).as_os_str());
+    unsafe {
+        let f = CreateFileW(&path, FILE_GENERIC_READ.0, FILE_SHARE_READ, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, HANDLE::default()).ok()?;
+        let mut size = 0i64;
+        let map = GetFileSizeEx(f, &mut size).ok().filter(|_| size > 0).and_then(|_| CreateFileMappingW(f, None, PAGE_READONLY, 0, 0, PCWSTR::null()).ok());
+        let _ = CloseHandle(f);
+        // La vista sigue abierta aunque se cierre el mapeo.
+        let view = MapViewOfFile(map?, FILE_MAP_READ, 0, 0, 0);
+        let _ = CloseHandle(map?);
+        (!view.Value.is_null()).then(|| std::slice::from_raw_parts(view.Value as *const u8, size as usize))
+    }
+}
+
 fn segoe_tweak() -> egui::FontTweak {
     egui::FontTweak { y_offset_factor: -0.11, ..Default::default() }
 }
