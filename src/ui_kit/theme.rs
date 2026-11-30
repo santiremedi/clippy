@@ -502,9 +502,10 @@ const SEG_INSET: f32 = 3.0;
 const SEG_ROUND: f32 = 8.0;
 /// Aire mínimo a los costados del texto de cada opción (sumando los dos lados).
 const SEG_PAD: f32 = 16.0;
-/// Pastilla de la opción elegida, fondo de una opción mientras se aprieta y raya entre dos que no están elegidas.
-/// La pastilla es gris y no blanca: el blanco queda para el botón principal de la pantalla.
-const SEG_THUMB: Color32 = Color32::from_rgb(66, 66, 66);
+/// Pastilla de la opción elegida (blanca con el texto negro, como siempre se marcó lo elegido), fondo de una opción
+/// mientras se aprieta y raya entre dos que no están elegidas.
+const SEG_THUMB: Color32 = WHITE;
+const SEG_THUMB_TEXT: Color32 = BLACK;
 const SEG_PRESSED: Color32 = Color32::from_rgb(44, 44, 44);
 const SEG_DIVIDER: Color32 = Color32::from_rgb(56, 56, 56);
 /// Alto de la raya entre opciones.
@@ -590,9 +591,9 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str)]
             sh.transform(s);
         }
         p.extend(shapes);
-        // El texto se aclara donde está la pastilla (también mientras se desliza), no de golpe.
+        // El texto cambia de color donde está la pastilla (también mientras se desliza), no de golpe.
         if let Some(t) = thumb {
-            let mut lit = Shape::galley(pos, galley, TEXT);
+            let mut lit = Shape::galley(pos, galley, SEG_THUMB_TEXT);
             lit.transform(s);
             p.with_clip_rect(t).add(lit);
         }
