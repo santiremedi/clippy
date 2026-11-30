@@ -21,8 +21,8 @@ use super::EditorApp;
 
 /// Alto del título y los datos debajo de la miniatura de una tarjeta.
 const CARD_TEXT_H: f32 = 42.0;
-const GAP: f32 = 10.0;
-const ROW_GAP: f32 = 6.0;
+const GAP: f32 = 16.0;
+const ROW_GAP: f32 = 10.0;
 /// Radio del "+" de una tarjeta.
 const ADD_R: f32 = 13.0;
 /// Con el recuadro de selección a menos de esto del borde de arriba o de abajo, la lista se desplaza sola.
@@ -76,18 +76,6 @@ struct Look {
     dragged: bool,
     /// Se está copiando a una carpeta: cuánto va.
     copying: Option<f32>,
-    /// Hay algo elegido en la lista: el círculo para tildar se ve en todas las tarjetas, para seguir sumando.
-    picking: bool,
-}
-
-/// Qué se tocó en una tarjeta, aparte de la tarjeta.
-#[derive(PartialEq)]
-enum Tap {
-    None,
-    /// El "+": sumarla a la línea de tiempo.
-    Add,
-    /// El círculo: sumarla a lo elegido o sacarla.
-    Check,
 }
 
 #[derive(Default)]
@@ -133,9 +121,9 @@ fn videos(n: usize) -> String {
 }
 
 /// Lo que entra en el renglón de abajo de una tarjeta: tamaño y de dónde viene.
-fn asset_card(ui: &mut egui::Ui, rect: Rect, a: &Asset, info: Option<&library::Info>, look: Look) -> (egui::Response, Tap) {
-    let Look { selected, used, dragged, copying, picking } = look;
-    let resp = ui.interact(rect, ui.id().with(("asset", &a.path)), Sense::click_and_drag());
+fn asset_card(ui: &mut egui::Ui, rect: Rect, a: &Asset, info: Option<&library::Info>, look: Look) -> (egui::Response, bool) {
+    let Look { selected, used, dragged, copying } = look;
+    let resp = card_response(ui, rect, ui.id().with(("asset", &a.path)));
     let thumb = card_thumb(rect);
     let opacity = ui.opacity();
     if dragged {
@@ -162,11 +150,10 @@ fn asset_card(ui: &mut egui::Ui, rect: Rect, a: &Asset, info: Option<&library::I
         shapes.push(Shape::rect_filled(r, 4.0, BADGE));
         shapes.push(Shape::galley(r.min + egui::vec2(4.0, 2.0), g, WHITE));
     }
-    // En la línea de tiempo: una etiqueta abajo a la izquierda, como la de la duración (arriba va el círculo para tildar).
     if used {
-        let r = Rect::from_min_size(Pos2::new(thumb.left() + 6.0, thumb.bottom() - 26.0), egui::vec2(24.0, 20.0));
-        shapes.push(Shape::rect_filled(r, 4.0, BADGE));
-        shapes.extend(glyph(Glyph::Film, r.center(), 12.0, WHITE));
+        let c = thumb.min + egui::vec2(15.0, 15.0);
+        shapes.push(Shape::circle_filled(c, 9.0, WHITE));
+        shapes.push(Shape::line(vec![c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.5), c + egui::vec2(4.5, -3.5)], Stroke::new(2.0_f32, BLACK)));
     }
     // Mientras se arrastra algo, el mouse no está "encima" de las tarjetas: no se marcan.
     let hovered = ui.rect_contains_pointer(rect) && ui.ctx().dragged_id().is_none();
@@ -191,8 +178,8 @@ fn asset_card(ui: &mut egui::Ui, rect: Rect, a: &Asset, info: Option<&library::I
     let sub = one_line(p, sub, FontId::proportional(11.5), rect.width() - 4.0);
     shapes.push(Shape::galley(Pos2::new(rect.left() + 2.0, thumb.bottom() + 25.0), sub, MUTED));
     paint_pressed(ui, rect.center(), press(ui, &resp), PRESS_DEPTH, shapes);
-    let mut tap = Tap::None;
     // "+": sumarla a la línea de tiempo, con el mouse encima o elegida.
+    let mut add = false;
     if hovered || selected {
         let c = Pos2::new(thumb.right() - ADD_R - 6.0, thumb.top() + ADD_R + 6.0);
         let r = ui.interact(Rect::from_center_size(c, Vec2::splat(ADD_R * 2.0)), resp.id.with("add"), Sense::click());
@@ -200,46 +187,16 @@ fn asset_card(ui: &mut egui::Ui, rect: Rect, a: &Asset, info: Option<&library::I
         let mut plus = vec![Shape::circle_filled(c, ADD_R, fill)];
         plus.extend(glyph(Glyph::Plus, c, 12.0, BLACK));
         paint_pressed(ui, c, press(ui, &r), PRESS_DEPTH_ICON, plus);
-        if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(add_label()).clicked() {
-            tap = Tap::Add;
-        }
-    }
-    // Círculo para tildar: elegir varios solo con el mouse, como en Fotos de Windows.
-    if hovered || selected || picking {
-        let c = thumb.min + Vec2::splat(ADD_R + 6.0);
-        let r = ui.interact(Rect::from_center_size(c, Vec2::splat(ADD_R * 2.0)), resp.id.with("check"), Sense::click());
-        let mut check = if selected {
-            vec![Shape::circle_filled(c, ADD_R - 2.0, WHITE)]
-        } else {
-            let ring = if r.hovered() { WHITE } else { WHITE.gamma_multiply(0.85) };
-            vec![Shape::circle_filled(c, ADD_R - 2.0, BADGE), Shape::circle_stroke(c, ADD_R - 2.0, Stroke::new(1.5_f32, ring))]
-        };
-        if selected || r.hovered() {
-            let ink = if selected { BLACK } else { WHITE };
-            check.push(Shape::line(vec![c + egui::vec2(-4.5, 0.0), c + egui::vec2(-1.5, 3.5), c + egui::vec2(4.5, -3.5)], Stroke::new(2.0_f32, ink)));
-        }
-        paint_pressed(ui, c, press(ui, &r), PRESS_DEPTH_ICON, check);
-        let tip = if selected { tr!("Sacar de lo elegido", "Deselect", "Tirar da seleção") } else { tr!("Elegir este también", "Select this one too", "Escolher este também") };
-        if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-            tap = Tap::Check;
-        }
+        add = r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(add_label()).clicked();
     }
     ui.set_opacity(opacity);
     let title = &a.title;
-    let resp = resp.on_hover_text(if used {
-        trf!(
-            "{title}\nEstá en la línea de tiempo. Arrastralo a una carpeta o a la línea; con doble clic va al final de la línea",
-            "{title}\nIt's on the timeline. Drag it to a folder or to the timeline; double-click to add it at the end of the timeline",
-            "{title}\nEstá na linha do tempo. Arraste-o para uma pasta ou para a linha do tempo; com clique duplo vai para o fim da linha"
-        )
-    } else {
-        trf!(
-            "{title}\nArrastralo a una carpeta o a la línea de tiempo; con doble clic va al final de la línea",
-            "{title}\nDrag it to a folder or to the timeline; double-click to add it at the end of the timeline",
-            "{title}\nArraste-o para uma pasta ou para a linha do tempo; com clique duplo vai para o fim da linha"
-        )
-    });
-    (resp, tap)
+    let resp = resp.on_hover_text(trf!(
+        "{title}\nArrastralo a una carpeta o a la línea de tiempo; con doble clic va al final de la línea",
+        "{title}\nDrag it to a folder or to the timeline; double-click to add it at the end of the timeline",
+        "{title}\nArraste-o para uma pasta ou para a linha do tempo; com clique duplo vai para o fim da linha"
+    ));
+    (resp, add)
 }
 
 /// La miniatura de una tarjeta (arriba de su nombre y sus datos).
@@ -247,10 +204,19 @@ fn card_thumb(rect: Rect) -> Rect {
     Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() - CARD_TEXT_H))
 }
 
+/// Una tarjeta responde a clics en toda su superficie, pero se arrastra solo desde la miniatura: arrastrar desde su
+/// nombre y sus datos (o desde un hueco) dibuja el recuadro de selección, como en los editores de video.
+fn card_response(ui: &mut egui::Ui, rect: Rect, id: egui::Id) -> egui::Response {
+    let thumb = card_thumb(rect);
+    let image = ui.interact(thumb, id, Sense::click_and_drag());
+    let text = ui.interact(Rect::from_min_max(Pos2::new(rect.left(), thumb.bottom()), rect.max), id.with("text"), Sense::click());
+    image.union(text)
+}
+
 /// `drop`: lo que se arrastra caería en esta carpeta (se resalta, sin fundido).
 fn folder_card(ui: &mut egui::Ui, rect: Rect, f: &Folder, drop: bool) -> egui::Response {
-    // También toma el arrastre, así empezar a arrastrar sobre una carpeta no dibuja el recuadro de selección.
-    let resp = ui.interact(rect, ui.id().with(("folder", &f.path)), Sense::click_and_drag());
+    // Arrastrar desde su ícono no hace nada (ni dibuja el recuadro); desde su nombre, el recuadro.
+    let resp = card_response(ui, rect, ui.id().with(("folder", &f.path)));
     let thumb = card_thumb(rect);
     let p = ui.painter();
     let mut shapes = vec![Shape::rect_filled(thumb, 6.0, if drop { CONTROL_HOVER } else { CONTROL })];
@@ -533,9 +499,8 @@ impl EditorApp {
                     used: used.contains(a.path.as_path()),
                     dragged: dragged.as_ref().is_some_and(|d| d.paths.contains(&a.path)),
                     copying: copying.iter().find(|c| c.0 == a.path).map(|c| c.1),
-                    picking: !b.sel.is_empty(),
                 };
-                let (r, tap) = asset_card(ui, rect, a, info.get(&a.path), look);
+                let (r, add) = asset_card(ui, rect, a, info.get(&a.path), look);
                 // Arrastrar una tarjeta lleva lo elegido; si no estaba elegida, pasa a ser lo único elegido.
                 if r.drag_started() {
                     if !b.sel.contains(&a.path) {
@@ -550,23 +515,21 @@ impl EditorApp {
                         size: thumb * (GHOST_W / thumb.x),
                     });
                 }
-                if tap == Tap::Add {
+                if add {
                     todo.push(Do::Add(if b.sel.contains(&a.path) { self.assets.iter().filter(|x| b.sel.contains(&x.path)).map(|x| x.path.clone()).collect() } else { vec![a.path.clone()] }));
                 } else if r.double_clicked() {
                     todo.push(Do::Add(vec![a.path.clone()]));
-                } else if tap == Tap::Check || r.clicked() {
+                } else if r.clicked() {
                     let m = ui.input(|i| i.modifiers);
-                    // El círculo suma o saca, como Ctrl + clic.
-                    let toggle = tap == Tap::Check || m.command;
                     match b.anchor.filter(|_| m.shift) {
                         Some(from) => {
                             let (lo, hi) = (from.min(ai), from.max(ai));
-                            if !toggle {
+                            if !m.command {
                                 b.sel.clear();
                             }
                             b.sel.extend(self.assets[lo..=hi].iter().map(|x| x.path.clone()));
                         }
-                        None if toggle => {
+                        None if m.command => {
                             if !b.sel.remove(&a.path) {
                                 b.sel.insert(a.path.clone());
                             }
