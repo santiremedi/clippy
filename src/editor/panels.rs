@@ -98,10 +98,12 @@ const CUT: f32 = 2.0;
 /// Lo que ocupa en x una pieza que va de `a` a `b`: `CUT` más adentro de cada lado y alineado a los píxeles, así el
 /// video y el sonido de un clip muestran el corte en el mismo lugar. Una de pocos píxeles se achica menos para
 /// seguir viéndose (queda de 2 px, o de lo que mida) entre los huecos de sus vecinas.
-fn body(painter: &egui::Painter, (a, b): (f32, f32)) -> Rangef {
+fn body(ctx: &egui::Context, (a, b): (f32, f32)) -> Rangef {
+    let ppp = ctx.pixels_per_point();
+    let snap = |x: f32| (x * ppp).round() / ppp;
     let cut = ((b - a - 2.0) / 2.0).clamp(0.0, CUT);
-    let left = painter.round_to_pixel(a + cut);
-    Rangef::new(left, painter.round_to_pixel(b - cut).max(left + 1.0 / painter.ctx().pixels_per_point()))
+    let left = snap(a + cut);
+    Rangef::new(left, snap(b - cut).max(left + 1.0 / ppp))
 }
 
 /// Radio de las esquinas de la pieza `r` (en una muy angosta o muy baja, como lo achica egui).
@@ -156,7 +158,7 @@ fn rounded_image(painter: &egui::Painter, tex: egui::TextureId, tile: Rect, r: R
 /// visibles que todavía no llegaron (esos cuadros quedan vacíos hasta que llegan), para pedirlas primero.
 #[allow(clippy::too_many_arguments)]
 fn draw_piece(painter: &egui::Painter, p: &Piece, info: Option<&library::Info>, (a, b): (f32, f32), row: Rect, video: bool, pps: f32, selected: bool, alpha: f32, xfade: (i64, i64)) -> Vec<usize> {
-    let r = Rect::from_x_y_ranges(body(painter, (a, b)), row.y_range());
+    let r = Rect::from_x_y_ranges(body(painter.ctx(), (a, b)), row.y_range());
     painter.rect_filled(r, PIECE_R, (if video { TRACK_VIDEO } else { TRACK_AUDIO }).gamma_multiply(alpha));
     let mut missing = Vec::new();
     if video {
@@ -903,7 +905,8 @@ impl EditorApp {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
         let corners = self.corner_xs(tx);
         // Dónde se dibuja el cuadradito de cada esquina (`draw_corners`): ahí se agarra.
-        let corner_at = |ti: usize, i: usize, yr: Rangef| corner_squares(corners[ti][i], Rect::from_x_y_ranges(Rangef::new(xs[ti][i].0 + 1.0, xs[ti][i].1 - 1.0), yr));
+        let ctx = ui.ctx().clone();
+        let corner_at = |ti: usize, i: usize, yr: Rangef| corner_squares(corners[ti][i], Rect::from_x_y_ranges(body(&ctx, xs[ti][i]), yr));
         // Qué hay en (x, y): pista, pieza y -1 = borde izquierdo, 0 = medio, 1 = borde derecho, 2 y 3 = esquinas
         // de arriba (fundidos). Donde dos se superponen manda la de arriba (la que empieza después).
         let hit = |x: f32, y: f32| -> Option<(usize, usize, i32)> {
@@ -1308,7 +1311,7 @@ impl EditorApp {
                 if moving.contains(&(ti, i)) {
                     continue;
                 }
-                let r = Rect::from_x_y_ranges(body(&painter, xs[ti][i]), yr);
+                let r = Rect::from_x_y_ranges(body(ui.ctx(), xs[ti][i]), yr);
                 let (chosen, under) = (self.is_selected(p), hovered == Some(p.id));
                 if chosen && (single || under) {
                     draw_grips(&painter, r);
