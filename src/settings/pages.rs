@@ -8,8 +8,11 @@ use crate::app::autostart;
 use crate::app::keys::hotkey_name;
 use crate::app::mode::Mode;
 use crate::app::update;
-use crate::config::{CaptureMode, Codec, GlobalAction, MAX_MBPS, MAX_SECONDS, MIN_MBPS, MIN_SECONDS, QUALITY, RESOLUTIONS};
+use crate::config::{CaptureMode, Codec, GlobalAction, MAX_MBPS, MAX_SECONDS, MIN_MBPS, MIN_SECONDS, RESOLUTIONS};
 use crate::i18n::{tr, trf, Lang, Language};
+
+/// Calidades de video de un toque (Mbps): baja, media y alta.
+const QUALITY: [u32; 3] = [15, 30, 60];
 use crate::log::app_dir;
 use crate::record::{audio, Device, CPU_MAX_FPS, CPU_MAX_SHORT};
 use crate::ui_kit::sound;
@@ -298,12 +301,12 @@ impl SettingsApp {
                 "Sua placa de vídeo não tem codificador H.265, então o Clippy grava em H.264: {everywhere}"
             ),
             Codec::H265 => {
-                let p = 100 - (self.cfg.bitrate(Codec::H265) as u64 * 100 / self.cfg.bitrate(Codec::H264) as u64);
-                let mut t = trf!(
-                    "Video MP4 (H.265): la misma imagen en clips un {p}% más livianos. Algunos celulares, Discord o WhatsApp pueden no reproducirlo.",
-                    "MP4 video (H.265): the same image in clips {p}% lighter. Some phones, Discord or WhatsApp may not play it.",
-                    "Vídeo MP4 (H.265): a mesma imagem em clipes {p}% mais leves. Alguns celulares, o Discord ou o WhatsApp podem não reproduzir."
-                );
+                let mut t = tr!(
+                    "Video MP4 (H.265), con los mismos Mbps que H.264. Algunos celulares, Discord o WhatsApp pueden no reproducirlo.",
+                    "MP4 video (H.265), at the same Mbps as H.264. Some phones, Discord or WhatsApp may not play it.",
+                    "Vídeo MP4 (H.265), com os mesmos Mbps do H.264. Alguns celulares, o Discord ou o WhatsApp podem não reproduzir."
+                )
+                .to_string();
                 if !self.h265_decoder {
                     t += tr!(
                         " Para ver y editar estos clips en esta PC, incluso en el editor de Clippy, instalá «Extensiones de video HEVC» desde Microsoft Store.",
@@ -462,7 +465,7 @@ impl SettingsApp {
             }
             divider(ui);
             row(ui, tr!("Memoria", "Memory", "Memória"), LABEL_W, |ui| {
-                let ram = fmt_bytes(self.cfg.typical_ram_mb(self.codec()) as f64 * 1e6);
+                let ram = fmt_bytes(self.cfg.typical_ram_mb() as f64 * 1e6);
                 let txt = trf!("Unos {ram} de RAM mientras graba", "About {ram} of RAM while recording", "Cerca de {ram} de RAM enquanto grava");
                 ui.label(RichText::new(txt).family(bold()).color(TEXT));
             });

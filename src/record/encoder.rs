@@ -92,8 +92,8 @@ enum Path {
 
 impl Encoder {
     /// Usa el encoder `codec` de la placa que captura (si es H.265 y no lo tiene o no arranca, su H.264); si no hay o no
-    /// arranca, el H.264 de Windows por procesador. `bitrate`: bits por segundo en cada formato.
-    pub fn new(device: &ID3D11Device, luid: LUID, (w, h): (u32, u32), fps: u32, codec: Codec, bitrate: impl Fn(Codec) -> u32) -> Result<Self> {
+    /// arranca, el H.264 de Windows por procesador. `bitrate` en bits por segundo.
+    pub fn new(device: &ID3D11Device, luid: LUID, (w, h): (u32, u32), fps: u32, codec: Codec, bitrate: u32) -> Result<Self> {
         unsafe {
             // Si ni se pueden buscar (máquinas virtuales, el adaptador básico de Windows), también va el procesador.
             let find = |c: Codec| {
@@ -109,7 +109,7 @@ impl Encoder {
                 Ok(e)
             };
             if codec == Codec::H265 {
-                if let Some(e) = Self::open_gpu(h265, device, (w, h), fps, Codec::H265, bitrate(Codec::H265)) {
+                if let Some(e) = Self::open_gpu(h265, device, (w, h), fps, Codec::H265, bitrate) {
                     return done(e);
                 }
                 log(if has_h265 {
@@ -118,7 +118,7 @@ impl Encoder {
                     "la placa no tiene encoder H.265: se graba en H.264"
                 });
             }
-            if let Some(e) = Self::open_gpu(find(Codec::H264), device, (w, h), fps, Codec::H264, bitrate(Codec::H264)) {
+            if let Some(e) = Self::open_gpu(find(Codec::H264), device, (w, h), fps, Codec::H264, bitrate) {
                 return done(e);
             }
             log("sin encoder de video en la placa: se codifica con el procesador");
@@ -133,7 +133,7 @@ impl Encoder {
             let (w, h) = fit_short((w, h), CPU_MAX_SHORT);
             let path = Path::Cpu(Readback::new(device, w, h)?);
             let name = "H.264 de Windows (procesador)".into();
-            done(Self::open(mft, path, name, Codec::H264, (w, h), fps.min(CPU_MAX_FPS), bitrate(Codec::H264))?)
+            done(Self::open(mft, path, name, Codec::H264, (w, h), fps.min(CPU_MAX_FPS), bitrate)?)
         }
     }
 

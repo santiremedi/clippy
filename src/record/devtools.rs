@@ -73,7 +73,7 @@ unsafe fn encode(input: &Path, out: &Path, codec: Codec, bitrate: u32) -> Result
     r.SetCurrentMediaType(VIDEO, None, &t)?;
     let stride = r.GetCurrentMediaType(VIDEO)?.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(w);
 
-    let mut enc = Encoder::new(&device, luid, (w, h), fps, codec, |_| bitrate)?;
+    let mut enc = Encoder::new(&device, luid, (w, h), fps, codec, bitrate)?;
     if enc.codec != codec {
         bail!("no arrancó el encoder {} de la placa", codec.label());
     }
