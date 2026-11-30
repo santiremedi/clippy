@@ -279,8 +279,8 @@ impl App {
 
     fn handle_event(&mut self, ev: Event) {
         match ev {
-            Event::Started(d) => {
-                self.set_status(Status { device: Some(d), error: None });
+            Event::Started(e) => {
+                self.set_status(Status { encoding: Some(e), error: None });
                 self.tray(NIM_MODIFY);
             }
             Event::Game(g) => {
@@ -292,7 +292,7 @@ impl App {
             Event::Error(e) => {
                 // El globo sale al pasar de grabar a error, no si cambia el motivo mientras se reintenta.
                 let new = self.status.error.is_none();
-                self.set_status(Status { device: None, error: Some(e.clone()) });
+                self.set_status(Status { encoding: None, error: Some(e.clone()) });
                 self.tray(NIM_MODIFY);
                 if new {
                     self.balloon(

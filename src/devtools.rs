@@ -1,9 +1,12 @@
 //! Modos de prueba sin ventana (solo con `--features devtools`; no van en el exe publicado).
 //!
-//! - `--test <segundos> <carpeta> [game|desktop|mic|juegos|cursor|resolución]`: graba, guarda un clip y sale. Con
+//! - `--test <segundos> <carpeta> [game|desktop|mic|juegos|cursor|h265|resolución]`: graba, guarda un clip y sale. Con
 //!   `CLIPPY_TEST_ALIGN16=1`, el encoder falla con tamaños que no son múltiplo de 16 (`--test 8 <carpeta> 766`).
 //!   Con `CLIPPY_TEST_LOST=<segundos>`, a esos segundos se pierde la placa una vez, como en un reinicio del driver.
 //!   Con `CLIPPY_TEST_STALL=<segundos>`, pasado ese tiempo la captura se traba (la duplicación se pierde apenas se abre).
+//!   Con `CLIPPY_NO_H265_ENCODER=1`, la placa no tiene encoder H.265 (`h265` termina grabando en H.264).
+//! - `--test-encode <video> <salida.mp4> <h264|h265> <Mbps>`: pasa un video por el encoder de Clippy; ver
+//!   `record::devtools`.
 //! - `--test-mic`: cuánto audio entrega cada micrófono en 3 s.
 //! - `--test-download`: descarga la versión publicada como el botón "Actualizar".
 //! - `--test-export`, `--test-frame`, `--test-strip`, `--test-covers`, `--test-session`, `--test-ui`: ver `editor::devtools`.
@@ -34,6 +37,9 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
     if at("--test-mic").is_some() {
         return Some(test_mic());
+    }
+    if let Some(i) = at("--test-encode") {
+        return Some(crate::record::devtools::test_encode(&args[i + 1..]));
     }
     if let Some(i) = args.iter().position(|a| a == "--test-export" || a == "--test-frame" || a == "--test-strip" || a == "--test-covers" || a == "--test-session" || a == "--test-ui") {
         return Some(crate::editor::devtools::test_cli(&args[i..]));
@@ -94,7 +100,7 @@ fn test_mic() -> i32 {
     0
 }
 
-/// `clippy --test <segundos_a_esperar> <carpeta> [game|desktop|mic|juegos|cursor|720|1080|1440]`: graba, guarda un clip y sale (para pruebas).
+/// `clippy --test <segundos_a_esperar> <carpeta> [game|desktop|mic|juegos|cursor|h265|720|1080|1440]`: graba, guarda un clip y sale (para pruebas).
 /// Cambia el modo de video del monitor principal solo mientras dura la prueba (None = el de siempre).
 fn set_mode(size: Option<(u32, u32)>) -> windows::Win32::Graphics::Gdi::DISP_CHANGE {
     use windows::Win32::Graphics::Gdi::*;
@@ -120,6 +126,7 @@ fn test_mode(args: &[String]) -> i32 {
         Some("mic") => (cfg.game_audio, cfg.desktop_audio, cfg.mic_audio) = (false, false, true),
         Some("juegos") => cfg.capture_mode = crate::config::CaptureMode::GamesOnly,
         Some("cursor") => cfg.cursor = true,
+        Some("h265") => cfg.codec = crate::config::Codec::H265,
         // Un número: la resolución del clip (lado corto en px).
         Some(r) if r.parse::<u32>().is_ok() => cfg.resolution = r.parse().unwrap(),
         _ => {}
@@ -144,7 +151,7 @@ fn test_mode(args: &[String]) -> i32 {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(crate::record::recorder::Event::Started(d)) => println!("encoder: {d:?}"),
+            Ok(crate::record::recorder::Event::Started(e)) => println!("encoder: {e:?}"),
             Ok(crate::record::recorder::Event::Game(g)) => println!("juego: {}", g.as_deref().unwrap_or("ninguno")),
             Ok(crate::record::recorder::Event::Saved(p)) => {
                 println!("OK {}", p.display());

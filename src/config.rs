@@ -41,6 +41,46 @@ impl From<CaptureMode> for &'static str {
     }
 }
 
+/// Formato del video. En config.json se guarda como "h264" / "h265".
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(from = "String", into = "&'static str")]
+pub enum Codec {
+    /// Se reproduce en todos lados. También es el de Windows por procesador.
+    #[default]
+    H264,
+    /// HEVC: la misma imagen con menos Mbps. Solo con el encoder de la placa.
+    H265,
+}
+
+impl Codec {
+    /// Nombre técnico, igual en todos los idiomas.
+    pub fn label(self) -> &'static str {
+        match self {
+            Codec::H264 => "H.264",
+            Codec::H265 => "H.265",
+        }
+    }
+}
+
+impl From<String> for Codec {
+    fn from(s: String) -> Self {
+        if s == "h265" {
+            Codec::H265
+        } else {
+            Codec::H264
+        }
+    }
+}
+
+impl From<Codec> for &'static str {
+    fn from(c: Codec) -> Self {
+        match c {
+            Codec::H264 => "h264",
+            Codec::H265 => "h265",
+        }
+    }
+}
+
 /// Duración del clip que se puede elegir. El máximo real de cada PC sale de su RAM (`max_seconds`).
 pub const MIN_SECONDS: u32 = 5;
 pub const MAX_SECONDS: u32 = 600;
@@ -48,6 +88,11 @@ pub const MAX_SECONDS: u32 = 600;
 const RAM_SHARE: u64 = 4;
 /// Audio en crudo de cada canal en el buffer (bytes por segundo).
 const AUDIO_BYTES_PER_SEC: u64 = 192_000;
+/// Calidades de video de un toque (Mbps de H.264): baja, media y alta.
+pub const QUALITY: [u32; 3] = [15, 30, 60];
+/// Mbps de H.265 con la misma imagen que H.264 en cada calidad de `QUALITY`: el VMAF de una partida a 1080p60 pasada
+/// por el encoder de Clippy (`--test-encode`) en los dos formatos, nunca menor que el de H.264.
+const H265_MBPS: [u32; 3] = [15, 30, 60];
 /// Calidad de video (Mbps) que se puede elegir a mano en "Personalizada".
 pub const MIN_MBPS: u32 = 5;
 pub const MAX_MBPS: u32 = 150;
@@ -64,7 +109,9 @@ pub struct Config {
     /// MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4
     pub hotkey_mods: u32,
     pub fps: u32,
+    /// Calidad elegida, en Mbps de H.264 (con H.265 se codifica a menos, ver `bitrate`).
     pub bitrate_mbps: u32,
+    pub codec: Codec,
     /// Lado corto del video en px (720, 1080, 1440), con la forma del monitor y sin pasar de su resolución; 0 = la del
     /// monitor.
     pub resolution: u32,
@@ -137,6 +184,7 @@ impl Default for Config {
             hotkey_mods: 0,
             fps: 60,
             bitrate_mbps: 30, // "Media"
+            codec: Codec::H264,
             resolution: 0,
             game_audio: true,
             game_volume: 100,
@@ -171,8 +219,17 @@ pub fn fit_short(full: (u32, u32), short: u32) -> (u32, u32) {
 
 impl Config {
     /// Valores que obligan a reiniciar la captura de video si cambian (se pierde el buffer).
-    pub fn video_params(&self) -> (bool, u32, u32, u32) {
-        (self.enabled, self.fps, self.bitrate_mbps, self.resolution)
+    pub fn video_params(&self) -> (bool, u32, u32, u32, Codec) {
+        (self.enabled, self.fps, self.bitrate_mbps, self.resolution, self.codec)
+    }
+
+    /// Bitrate (bits por segundo) con que se codifica la calidad elegida en `codec`.
+    pub fn bitrate(&self, codec: Codec) -> u32 {
+        let mbps = match codec {
+            Codec::H264 => self.bitrate_mbps as f64,
+            Codec::H265 => h265_mbps(self.bitrate_mbps),
+        };
+        (mbps * 1e6) as u32
     }
 
     /// Tamaño del video (pares) para un monitor que se grabaría a `full`, con la resolución elegida.
@@ -236,17 +293,18 @@ impl Config {
     }
 
     /// RAM aproximada mientras graba (MB), como la muestra el Administrador de tareas: la app en sí
-    /// (unos 40 MB), el audio en crudo y el video. El encoder casi nunca llega al bitrate elegido
+    /// (unos 40 MB), el audio en crudo y el video en `codec`. El encoder casi nunca llega al bitrate elegido
     /// (solo con mucho movimiento), así que se cuenta una décima parte: da un número realista, no el máximo.
-    pub fn typical_ram_mb(&self) -> u32 {
+    pub fn typical_ram_mb(&self, codec: Codec) -> u32 {
         let channels = self.game_audio as u32 + self.desktop_audio as u32 + self.mic_audio as u32;
         let audio = channels * self.seconds * (AUDIO_BYTES_PER_SEC / 1000) as u32 / 1000;
-        let video = self.bitrate_mbps * self.seconds / 80;
+        let video = self.bitrate(codec) / 1_000_000 * self.seconds / 80;
         (40 + audio + video).div_ceil(10) * 10
     }
 
     /// Duración máxima del clip en esta PC con la calidad elegida (múltiplo de 5 s): aunque el video
-    /// llegue al bitrate completo (todo en movimiento), el buffer no pasa de un cuarto de la RAM.
+    /// llegue al bitrate completo (todo en movimiento), el buffer no pasa de un cuarto de la RAM. Se cuenta en H.264
+    /// aunque se elija H.265: si el encoder H.265 no arranca, se graba en H.264.
     pub fn max_seconds(&self) -> u32 {
         // Se cuentan los tres canales de audio: así prender el micrófono no recorta la duración.
         let per_sec = self.bitrate_mbps as u64 * 125_000 + 3 * AUDIO_BYTES_PER_SEC;
@@ -262,6 +320,22 @@ impl Config {
             GlobalAction::OpenFolder => (&mut self.folder_vk, &mut self.folder_mods),
         }
     }
+}
+
+/// Mbps de H.265 con la misma imagen que `h264` Mbps de H.264: la proporción medida en la calidad de `QUALITY` más
+/// cercana y, entre dos, en línea recta.
+fn h265_mbps(h264: u32) -> f64 {
+    let q = h264 as f64;
+    let ratio = |i: usize| H265_MBPS[i] as f64 / QUALITY[i] as f64;
+    let r = match QUALITY.iter().rposition(|&x| x <= h264) {
+        None => ratio(0),
+        Some(i) if i + 1 == QUALITY.len() => ratio(i),
+        Some(i) => {
+            let (a, b) = (QUALITY[i] as f64, QUALITY[i + 1] as f64);
+            ratio(i) + (ratio(i + 1) - ratio(i)) * (q - a) / (b - a)
+        }
+    };
+    q * r
 }
 
 /// RAM física total (bytes). Si Windows no contesta, se asume una PC de 8 GB.

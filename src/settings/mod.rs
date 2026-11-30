@@ -61,6 +61,10 @@ struct SettingsApp {
     main_running: bool,
     /// Con qué graba la grabadora y por qué no puede.
     recorder: Status,
+    /// La placa que captura tiene encoder H.265, según la última vez que grabó (None: todavía no se sabe).
+    h265_encoder: Option<bool>,
+    /// Windows puede decodificar H.265 (si no, los clips H.265 no se ven ni se editan).
+    h265_decoder: bool,
     /// Avisa cuando cambia algo afuera (config, clips, la grabadora): no se sondea.
     watcher: Watcher,
     mtime: Option<SystemTime>,
@@ -111,6 +115,8 @@ impl SettingsApp {
             autostart: autostart::enabled(),
             main_running: false,
             recorder: Status::default(),
+            h265_encoder: None,
+            h265_decoder: crate::mf::h265_decoder(),
             watcher,
             mtime: config::config_mtime(),
             clips: (0, None),
@@ -239,6 +245,10 @@ impl SettingsApp {
         }
         self.main_running = find_tray().is_some();
         self.recorder = status::load();
+        // Se recuerda en pausa y mientras la grabadora vuelve a arrancar.
+        if let Some(e) = &self.recorder.encoding {
+            self.h265_encoder = Some(e.h265);
+        }
         // La grabadora escribe update.json cuando encuentra una versión nueva: el botón aparece al toque,
         // aunque esta ventana se haya abierto antes de que terminara la consulta.
         if !self.updating {

@@ -4,7 +4,7 @@
 use anyhow::Result;
 use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVE_FORMAT_PCM};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED};
 
 /// Muestras de audio por segundo.
 pub const RATE: i64 = 48_000;
@@ -58,6 +58,29 @@ impl Drop for Mf {
                 CoUninitialize();
             }
         }
+    }
+}
+
+/// ¿Windows puede decodificar H.265? Sin las "Extensiones de video HEVC" (Microsoft Store o del fabricante de la PC) no
+/// hay decodificador: los clips H.265 no se ven ni en el reproductor de Windows ni en el editor.
+pub fn h265_decoder() -> bool {
+    #[cfg(feature = "devtools")]
+    if std::env::var_os("CLIPPY_NO_H265_DECODER").is_some() {
+        return false;
+    }
+    unsafe {
+        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_HEVC };
+        let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+        let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut count = 0u32;
+        let found = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, Some(&input), None, &mut ptr, &mut count).is_ok() && count > 0;
+        if !ptr.is_null() {
+            for a in std::slice::from_raw_parts_mut(ptr, count as usize) {
+                drop(a.take());
+            }
+            CoTaskMemFree(Some(ptr as *const _));
+        }
+        found
     }
 }
 

@@ -2,7 +2,7 @@
 
 Grabador de repeticiones instantáneas para Windows, ultraliviano: graba siempre en segundo plano
 (en RAM) y con una tecla (F9) guarda los últimos segundos como MP4. Todo el video pasa por la GPU
-(DXGI Desktop Duplication → D3D11 NV12 → encoder H.264 por hardware de Media Foundation). Si la placa no
+(DXGI Desktop Duplication → D3D11 NV12 → encoder H.264 o H.265 por hardware de Media Foundation). Si la placa no
 tiene encoder de video, usa el H.264 de Windows por procesador, hasta 1080p a 30 fps.
 
 Descarga y novedades en [clpy.vercel.app](https://clpy.vercel.app). Las versiones se publican en
@@ -38,14 +38,16 @@ Solo con `--features devtools`:
 
 | Argumentos | Qué hace |
 | --- | --- |
-| `--test <seg> <carpeta> [game\|desktop\|mic\|juegos\|cursor\|720\|1080\|1440]` | Graba, guarda un clip y sale (imprime el encoder y el juego detectado; `cursor` dibuja el cursor del mouse; un número elige la resolución del clip). Con la variable `CLIPPY_CPU_ENCODER=1`, codifica con el procesador como en una placa sin encoder; con `CLIPPY_TEST_LOST=<seg>`, a esos segundos se pierde la placa una vez, como en un reinicio del driver; con `CLIPPY_TEST_STALL=<seg>`, la captura se traba pasado ese tiempo. |
+| `--test <seg> <carpeta> [game\|desktop\|mic\|juegos\|cursor\|h265\|720\|1080\|1440]` | Graba, guarda un clip y sale (imprime el encoder y el juego detectado; `cursor` dibuja el cursor del mouse; `h265` graba en H.265; un número elige la resolución del clip). Con la variable `CLIPPY_CPU_ENCODER=1`, codifica con el procesador como en una placa sin encoder; con `CLIPPY_NO_H265_ENCODER=1`, como en una placa sin encoder H.265; con `CLIPPY_TEST_LOST=<seg>`, a esos segundos se pierde la placa una vez, como en un reinicio del driver; con `CLIPPY_TEST_STALL=<seg>`, la captura se traba pasado ese tiempo. |
 | `--test-fullscreen <ancho>x<alto> <seg> [alttab] [carga[=<pasadas>]]` | Un juego de mentira en pantalla completa exclusiva (cambia el modo de video, como una resolución estirada); con `alttab`, sale y vuelve cada 6 s; con `carga`, lleva la placa al 100 % como un juego sin límite de FPS. Corré una copia del exe con otro nombre para que cuente como juego. |
+| `--test-encode <video> <salida.mp4> <h264\|h265> <Mbps>` | Pasa un video por el encoder de la placa con los ajustes de la grabación, para comparar formatos y calidades con VMAF (ver `src/record/devtools.rs`). |
 | `--test-mic` | Cuánto audio entrega cada micrófono en 3 s. |
 | `--test-hotkeys` | Cada atajo global dispara su acción una sola vez, en el escritorio y con un juego de mentira adelante que toma el teclado (Raw Input con `RIDEV_NOHOTKEYS`, como Genshin Impact). Registra F24, Ctrl + Shift + F24 e Inicio, aprieta teclas y se queda con el foco unos 4 s. |
 | `--test-download` | Descarga la versión publicada como el botón "Actualizar". |
 | `--test-export`, `--test-frame`, `--test-strip`, `--test-session`, `--test-ui` | Pruebas del editor (ver `src/editor/devtools.rs`; `--test-ui` hace clics, recuadros y atajos de mentira sobre la línea de tiempo, sin ventana). |
 | `--test` o `--editor` con `CLIPPY_TEST_CRASH=<grabadora\|audio\|editor>[:memoria]` | El proceso se cierra en ese lugar (el hilo que graba, un hilo de audio o el editor al abrirse) por un pánico o, con `:memoria`, por quedarse sin memoria: para ver qué queda en `clippy.log`. |
 | `--settings` o `--editor` con `CLIPPY_TEST_WINDOW=<ancho>x<alto>` | La ventana se abre de ese tamaño y sin maximizar, para ver cómo queda angosta (`760x560` es la de ajustes más chica). |
+| `--settings` con `CLIPPY_NO_H265_DECODER=1` | Como si Windows no tuviera las "Extensiones de video HEVC". |
 
 ## Mapa del código
 
@@ -69,7 +71,7 @@ src/
     recorder.rs    hilo de grabación: captura -> encoder -> buffer -> guardar
     game.rs        qué es "el juego" (ventana en pantalla completa), para video y audio
     cursor.rs      el cursor del mouse sobre la imagen del escritorio (en la GPU, antes de pasarla a NV12)
-    capture.rs, convert.rs, encoder.rs, audio.rs, mux.rs, clock.rs
+    capture.rs, convert.rs, encoder.rs, audio.rs, mux.rs, clock.rs, devtools.rs
   settings/        ventana principal (mod.rs: estado; pages.rs: páginas)
   editor/          editor de clips (proceso aparte)
     mod.rs         ventana y bucle principal

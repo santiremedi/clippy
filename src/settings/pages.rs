@@ -8,11 +8,8 @@ use crate::app::autostart;
 use crate::app::keys::hotkey_name;
 use crate::app::mode::Mode;
 use crate::app::update;
-use crate::config::{CaptureMode, GlobalAction, MAX_MBPS, MAX_SECONDS, MIN_MBPS, MIN_SECONDS, RESOLUTIONS};
+use crate::config::{CaptureMode, Codec, GlobalAction, MAX_MBPS, MAX_SECONDS, MIN_MBPS, MIN_SECONDS, QUALITY, RESOLUTIONS};
 use crate::i18n::{tr, trf, Lang, Language};
-
-/// Calidades de video de un toque (Mbps): baja, media y alta.
-const QUALITY: [u32; 3] = [15, 30, 60];
 use crate::log::app_dir;
 use crate::record::{audio, Device, CPU_MAX_FPS, CPU_MAX_SHORT};
 use crate::ui_kit::sound;
@@ -269,18 +266,69 @@ impl SettingsApp {
         });
     }
 
+    /// El formato con que graba: H.265 solo si se eligió y la placa lo tiene (o todavía no se sabe).
+    fn codec(&self) -> Codec {
+        if self.h265_encoder == Some(false) {
+            Codec::H264
+        } else {
+            self.cfg.codec
+        }
+    }
+
+    /// Formato del video: H.265 se puede elegir si la placa que captura tiene encoder; si Windows no lo decodifica, avisa.
+    fn codec_row(&mut self, ui: &mut egui::Ui) {
+        let can = self.h265_encoder != Some(false);
+        row(ui, tr!("Formato", "Format", "Formato"), LABEL_W, |ui| {
+            let mut codec = self.codec();
+            ui.add_enabled_ui(can, |ui| seg(ui, &mut codec, &[Codec::H264, Codec::H265].map(|c| (c, c.label()))));
+            if can {
+                self.cfg.codec = codec;
+            }
+        });
+        let everywhere = tr!(
+            "se reproduce en cualquier PC, celular, Discord o WhatsApp.",
+            "plays on any PC, phone, Discord or WhatsApp.",
+            "roda em qualquer PC, celular, Discord ou WhatsApp."
+        );
+        let text = match self.codec() {
+            Codec::H264 if can => trf!("Video MP4 (H.264): {everywhere}", "MP4 video (H.264): {everywhere}", "Vídeo MP4 (H.264): {everywhere}"),
+            Codec::H264 => trf!(
+                "Tu placa de video no tiene codificador H.265, así que Clippy graba en H.264: {everywhere}",
+                "Your graphics card has no H.265 encoder, so Clippy records in H.264: {everywhere}",
+                "Sua placa de vídeo não tem codificador H.265, então o Clippy grava em H.264: {everywhere}"
+            ),
+            Codec::H265 => {
+                let p = 100 - (self.cfg.bitrate(Codec::H265) as u64 * 100 / self.cfg.bitrate(Codec::H264) as u64);
+                let mut t = trf!(
+                    "Video MP4 (H.265): la misma imagen en clips un {p}% más livianos. Algunos celulares, Discord o WhatsApp pueden no reproducirlo.",
+                    "MP4 video (H.265): the same image in clips {p}% lighter. Some phones, Discord or WhatsApp may not play it.",
+                    "Vídeo MP4 (H.265): a mesma imagem em clipes {p}% mais leves. Alguns celulares, o Discord ou o WhatsApp podem não reproduzir."
+                );
+                if !self.h265_decoder {
+                    t += tr!(
+                        " Para ver y editar estos clips en esta PC, incluso en el editor de Clippy, instalá «Extensiones de video HEVC» desde Microsoft Store.",
+                        " To watch and edit these clips on this PC, even in Clippy's editor, install “HEVC Video Extensions” from the Microsoft Store.",
+                        " Para ver e editar esses clipes neste PC, inclusive no editor do Clippy, instale as “Extensões de Vídeo HEVC” pela Microsoft Store."
+                    );
+                }
+                t
+            }
+        };
+        hint(ui, LABEL_W + 8.0, text);
+    }
+
     /// Con qué se codifica, mientras graba. Si es el procesador, por qué y qué cambia.
     fn encoder_row(&self, ui: &mut egui::Ui) {
-        let Some(d) = self.recorder.device.as_ref().filter(|_| self.main_running && self.cfg.enabled) else { return };
+        let Some(e) = self.recorder.encoding.as_ref().filter(|_| self.main_running && self.cfg.enabled) else { return };
         row(ui, tr!("Codifica con", "Encoding with", "Codifica com"), LABEL_W, |ui| {
-            let label = match d {
+            let device = match &e.device {
                 Device::Gpu(Some(v)) => trf!("Placa de video ({v})", "Graphics card ({v})", "Placa de vídeo ({v})"),
                 Device::Gpu(None) => tr!("Placa de video", "Graphics card", "Placa de vídeo").into(),
                 Device::Cpu => tr!("Procesador", "Processor", "Processador").into(),
             };
-            ui.label(RichText::new(label).color(TEXT));
+            ui.label(RichText::new(format!("{device} · {}", e.codec.label())).color(TEXT));
         });
-        if *d == Device::Cpu {
+        if e.device == Device::Cpu {
             let (p, fps) = (CPU_MAX_SHORT, CPU_MAX_FPS);
             hint(
                 ui,
@@ -372,15 +420,7 @@ impl SettingsApp {
             row(ui, tr!("Cuadros por segundo", "Frames per second", "Quadros por segundo"), LABEL_W, |ui| {
                 seg(ui, &mut self.cfg.fps, &[(30, "30"), (60, "60"), (120, "120")]);
             });
-            hint(
-                ui,
-                LABEL_W + 8.0,
-                tr!(
-                    "Video MP4 (H.264): se reproduce en cualquier PC, celular, Discord o WhatsApp.",
-                    "MP4 video (H.264): plays on any PC, phone, Discord or WhatsApp.",
-                    "Vídeo MP4 (H.264): roda em qualquer PC, celular, Discord ou WhatsApp."
-                ),
-            );
+            self.codec_row(ui);
             self.encoder_row(ui);
             divider(ui);
             row(ui, tr!("Qué se graba", "What's recorded", "O que é gravado"), LABEL_W, |ui| {
@@ -422,7 +462,7 @@ impl SettingsApp {
             }
             divider(ui);
             row(ui, tr!("Memoria", "Memory", "Memória"), LABEL_W, |ui| {
-                let ram = fmt_bytes(self.cfg.typical_ram_mb() as f64 * 1e6);
+                let ram = fmt_bytes(self.cfg.typical_ram_mb(self.codec()) as f64 * 1e6);
                 let txt = trf!("Unos {ram} de RAM mientras graba", "About {ram} of RAM while recording", "Cerca de {ram} de RAM enquanto grava");
                 ui.label(RichText::new(txt).family(bold()).color(TEXT));
             });

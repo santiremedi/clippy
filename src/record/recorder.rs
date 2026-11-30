@@ -15,7 +15,7 @@ use super::audio::{self, Audio, AudioBuf, Source};
 use super::capture::{Aim, Capture, DeviceLost};
 use super::clock::{now_100ns, Timer};
 use super::convert::Converter;
-use super::encoder::{Device, Encoder, Packet};
+use super::encoder::{Encoder, Encoding, Packet};
 use super::{game, mux};
 use crate::i18n::tr;
 use crate::config::{CaptureMode, Config};
@@ -35,7 +35,7 @@ pub enum Cmd {
 #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
 pub enum Event {
     /// Empezó a grabar, codificando con esto.
-    Started(Device),
+    Started(Encoding),
     Saved(std::path::PathBuf),
     SaveFailed(String),
     Error(String),
@@ -286,7 +286,7 @@ fn session(
         size = align16(size);
     }
     // Si ni se pudo configurar (no hay encoder, otra placa), no es por el tamaño: se avisa como siempre.
-    let mut enc = Encoder::new(&cap.device, cap.luid, size.0, size.1, cfg.fps.max(1), cfg.bitrate_mbps * 1_000_000)?;
+    let mut enc = Encoder::new(&cap.device, cap.luid, size, cfg.fps.max(1), cfg.codec, |c| cfg.bitrate(c))?;
     // El encoder por procesador puede pedir menos que lo elegido.
     let (w, h, fps) = (enc.width, enc.height, enc.fps);
     let frame_dur = 10_000_000i64 / fps as i64;
@@ -296,15 +296,16 @@ fn session(
     #[cfg(feature = "devtools")]
     let reject = std::env::var_os("CLIPPY_TEST_ALIGN16").is_some() && align16((w, h)) != (w, h);
     log(&format!(
-        "grabando {} a {w}x{h} @ {fps} fps, H.264 {} Mbps, buffer {} s (máximo en esta PC: {} s), encoder: {}",
+        "grabando {} a {w}x{h} @ {fps} fps, {} {:.1} Mbps, buffer {} s (máximo en esta PC: {} s), encoder: {}",
         cap.describe(),
-        cfg.bitrate_mbps,
+        enc.codec.label(),
+        cfg.bitrate(enc.codec) as f64 / 1e6,
         cfg.seconds,
         cfg.max_seconds(),
         enc.name
     ));
     *failing = None;
-    notify(Event::Started(enc.device()));
+    notify(Event::Started(enc.encoding()));
 
     let mut conv: Option<Converter> = None;
     let timer = Timer::new();

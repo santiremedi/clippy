@@ -1,7 +1,7 @@
-//! Codificador H.264 de Media Foundation. Primero el de la placa de video (NVENC / AMF / QuickSync), que
-//! recibe texturas NV12 de la GPU directo, sin copias a la CPU. Si la placa no tiene (RX 6400, máquinas
-//! virtuales, controladores viejos), el de Windows por procesador: la conversión a NV12 sigue en la GPU
-//! y solo la imagen ya convertida pasa a la memoria.
+//! Codificador H.264 o H.265 de Media Foundation. Primero el de la placa de video (NVENC / AMF / QuickSync), que
+//! recibe texturas NV12 de la GPU directo, sin copias a la CPU. Si se pidió H.265 y la placa no lo tiene o no arranca,
+//! su H.264. Si la placa no tiene ninguno (RX 6400, máquinas virtuales, controladores viejos), el H.264 de Windows por
+//! procesador: la conversión a NV12 sigue en la GPU y solo la imagen ya convertida pasa a la memoria.
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC}
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 
-use crate::config::fit_short;
+use crate::config::{fit_short, Codec};
 use crate::i18n::tr;
 use crate::log::log;
 
@@ -33,6 +33,16 @@ pub enum Device {
     Gpu(Option<String>),
     /// El procesador: la placa no tiene encoder de video.
     Cpu,
+}
+
+/// Con qué graba la grabadora (lo muestra la ventana principal).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Encoding {
+    pub device: Device,
+    /// H.264 aunque se haya elegido H.265, si la placa no lo tiene o no arrancó.
+    pub codec: Codec,
+    /// La placa que captura tiene encoder H.265 (si no, en Ajustes no se puede elegir).
+    pub h265: bool,
 }
 
 /// Lo más que se le pide al encoder por procesador (lado corto y cuadros por segundo): 1080p a 60 ocupa un
@@ -54,13 +64,18 @@ pub struct Encoder {
     last_key: i64,
     /// Ya se avisó en el log que el encoder no genera fotogramas clave.
     warned_keys: bool,
+    /// El encoder H.265 mandó imágenes RASL (con B-frames): sus CRA no sirven para empezar un clip, solo las IDR.
+    rasl: bool,
     path: Path,
     pub pending_input: u32,
-    /// SPS y PPS del último fotograma clave: los que de verdad usa el video.
+    /// Encabezados del último fotograma clave (SPS y PPS; en H.265 también VPS): los que de verdad usa el video.
     seq_header: Option<Vec<u8>>,
     provides_samples: bool,
     out_size: u32,
     pub name: String,
+    pub codec: Codec,
+    /// La placa que captura tiene encoder H.265.
+    pub h265: bool,
     /// Tamaño y cuadros por segundo con que codifica (el de procesador puede usar menos que lo pedido).
     pub width: u32,
     pub height: u32,
@@ -76,23 +91,35 @@ enum Path {
 }
 
 impl Encoder {
-    /// Usa el encoder de la placa que captura; si no hay o no arranca, el de Windows por procesador.
-    pub fn new(device: &ID3D11Device, luid: LUID, w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Self> {
+    /// Usa el encoder `codec` de la placa que captura (si es H.265 y no lo tiene o no arranca, su H.264); si no hay o no
+    /// arranca, el H.264 de Windows por procesador. `bitrate`: bits por segundo en cada formato.
+    pub fn new(device: &ID3D11Device, luid: LUID, (w, h): (u32, u32), fps: u32, codec: Codec, bitrate: impl Fn(Codec) -> u32) -> Result<Self> {
         unsafe {
             // Si ni se pueden buscar (máquinas virtuales, el adaptador básico de Windows), también va el procesador.
-            let gpu_encoders = gpu_encoders(luid).unwrap_or_else(|e| {
-                log(&format!("no se pudieron buscar encoders en la placa: {e}"));
-                Vec::new()
-            });
-            for (act, name, vendor) in gpu_encoders {
-                let gpu = act.ActivateObject::<IMFTransform>().map_err(Into::into).and_then(|mft| {
-                    let path = gpu_path(&mft, device, &name, vendor)?;
-                    Self::open(mft, path, name.clone(), w, h, fps, bitrate)
-                });
-                match gpu {
-                    Ok(e) => return Ok(e),
-                    Err(e) => log(&format!("no se pudo usar {name}: {e}")),
+            let find = |c: Codec| {
+                gpu_encoders(luid, c).unwrap_or_else(|e| {
+                    log(&format!("no se pudieron buscar encoders {} en la placa: {e}", c.label()));
+                    Vec::new()
+                })
+            };
+            let h265 = find(Codec::H265);
+            let has_h265 = !h265.is_empty();
+            let done = |mut e: Self| {
+                e.h265 = has_h265;
+                Ok(e)
+            };
+            if codec == Codec::H265 {
+                if let Some(e) = Self::open_gpu(h265, device, (w, h), fps, Codec::H265, bitrate(Codec::H265)) {
+                    return done(e);
                 }
+                log(if has_h265 {
+                    "el encoder H.265 de la placa no arrancó: se graba en H.264"
+                } else {
+                    "la placa no tiene encoder H.265: se graba en H.264"
+                });
+            }
+            if let Some(e) = Self::open_gpu(find(Codec::H264), device, (w, h), fps, Codec::H264, bitrate(Codec::H264)) {
+                return done(e);
             }
             log("sin encoder de video en la placa: se codifica con el procesador");
             let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| {
@@ -105,11 +132,27 @@ impl Encoder {
             })?;
             let (w, h) = fit_short((w, h), CPU_MAX_SHORT);
             let path = Path::Cpu(Readback::new(device, w, h)?);
-            Self::open(mft, path, "H.264 de Windows (procesador)".into(), w, h, fps.min(CPU_MAX_FPS), bitrate)
+            let name = "H.264 de Windows (procesador)".into();
+            done(Self::open(mft, path, name, Codec::H264, (w, h), fps.min(CPU_MAX_FPS), bitrate(Codec::H264))?)
         }
     }
 
-    unsafe fn open(mft: IMFTransform, path: Path, name: String, w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Self> {
+    /// El primero de `encoders` (de la placa) que arranca.
+    unsafe fn open_gpu(encoders: Vec<GpuEncoder>, device: &ID3D11Device, size: (u32, u32), fps: u32, codec: Codec, bitrate: u32) -> Option<Self> {
+        for (act, name, vendor) in encoders {
+            let gpu = act.ActivateObject::<IMFTransform>().map_err(Into::into).and_then(|mft| {
+                let path = gpu_path(&mft, device, &name, vendor)?;
+                Self::open(mft, path, name.clone(), codec, size, fps, bitrate)
+            });
+            match gpu {
+                Ok(e) => return Some(e),
+                Err(e) => log(&format!("no se pudo usar {name}: {e}")),
+            }
+        }
+        None
+    }
+
+    unsafe fn open(mft: IMFTransform, path: Path, name: String, codec: Codec, (w, h): (u32, u32), fps: u32, bitrate: u32) -> Result<Self> {
         let cpu = matches!(path, Path::Cpu(_));
         let api = mft.cast::<ICodecAPI>().ok();
         if let Some(api) = &api {
@@ -130,10 +173,14 @@ impl Encoder {
 
         let ot = MFCreateMediaType()?;
         ot.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        ot.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        ot.SetGUID(&MF_MT_SUBTYPE, &subtype(codec))?;
         ot.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
         set_video_common(&ot, w, h, fps)?;
-        ot.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+        let profile = match codec {
+            Codec::H264 => eAVEncH264VProfile_High.0,
+            Codec::H265 => eAVEncH265VProfile_Main_420_8.0,
+        };
+        ot.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)?;
         mft.SetOutputType(0, &ot, 0)?;
 
         let it = MFCreateMediaType()?;
@@ -159,12 +206,15 @@ impl Encoder {
             next_key: 0,
             last_key: 0,
             warned_keys: false,
+            rasl: false,
             path,
             pending_input: 0,
             seq_header: None,
             provides_samples: provides,
             out_size: info.cbSize.max(4 * 1024 * 1024),
             name,
+            codec,
+            h265: false,
             width: w,
             height: h,
             fps,
@@ -172,11 +222,12 @@ impl Encoder {
     }
 
     /// Con qué codifica.
-    pub fn device(&self) -> Device {
-        match &self.path {
+    pub fn encoding(&self) -> Encoding {
+        let device = match &self.path {
             Path::Gpu { vendor, .. } => Device::Gpu(vendor.clone()),
             Path::Cpu(_) => Device::Cpu,
-        }
+        };
+        Encoding { device, codec: self.codec, h265: self.h265 }
     }
 
     /// Junta los paquetes listos sin bloquear y anota cuántas imágenes más acepta el encoder.
@@ -247,10 +298,16 @@ impl Encoder {
             let data: Arc<[u8]> = std::slice::from_raw_parts(p, len as usize).into();
             mb.Unlock()?;
 
-            // Un clip tiene que empezar en una imagen IDR: con otra imagen "limpia" (I sin IDR, que algunos
-            // encoders marcan igual) los reproductores muestran negro o verde hasta el próximo IDR.
-            // Si la salida no es Annex B no se puede mirar adentro y vale la marca del encoder.
-            let key = if is_annex_b(&data) { is_keyframe(&data) } else { clean };
+            // Un clip tiene que empezar en una imagen desde la que se decodifica todo lo que sigue (ver `starts_clean`):
+            // con otra imagen "limpia" (I sin IDR, que algunos encoders marcan igual) los reproductores muestran negro o
+            // verde hasta la próxima. Si la salida no es Annex B no se puede mirar adentro y vale la marca del encoder.
+            let annex_b = is_annex_b(&data);
+            let pic = if annex_b { first_picture(&data, self.codec).map(|(_, t)| t) } else { None };
+            if self.codec == Codec::H265 && pic.is_some_and(|t| matches!(t, 8 | 9)) && !self.rasl {
+                self.rasl = true;
+                log(&format!("el encoder {} usa B-frames: los clips H.265 empiezan solo en imágenes IDR", self.name));
+            }
+            let key = if annex_b { pic.is_some_and(|t| starts_clean(t, self.codec, self.rasl)) } else { clean };
             if key {
                 self.last_key = pts;
             } else if pts - self.last_key > KEY_LATE && !self.warned_keys {
@@ -258,12 +315,13 @@ impl Encoder {
                 log(&format!("el encoder {} no genera fotogramas clave: los clips pueden salir negros o verdes", self.name));
             }
             if key {
-                let ps = Some(param_sets(&data)).filter(|ps| !ps.is_empty());
+                let ps = Some(param_sets(&data, self.codec)).filter(|ps| !ps.is_empty());
                 if self.seq_header.is_none() {
                     let published = self.published_header();
                     let hex = |h: &Option<Vec<u8>>| h.as_ref().map_or("no".into(), |h| h.iter().map(|b| format!("{b:02x}")).collect::<String>());
                     let same = if ps.is_some() && ps == published { " (iguales)" } else { "" };
-                    log(&format!("encabezado H.264{same}: en el video {}, publicado por el encoder {}", hex(&ps), hex(&published)));
+                    let codec = self.codec.label();
+                    log(&format!("encabezado {codec}{same}: en el video {}, publicado por el encoder {}", hex(&ps), hex(&published)));
                 }
                 if ps.is_some() {
                     self.seq_header = ps;
@@ -305,7 +363,7 @@ impl Encoder {
         Ok(())
     }
 
-    /// SPS y PPS que el encoder publica en su tipo de salida. El de AMD no coincide con lo que
+    /// Encabezados que el encoder publica en su tipo de salida. El H.264 de AMD no coincide con lo que
     /// codifica (dice POC tipo 2 y los cuadros usan tipo 0): con ese encabezado el MP4 sale negro o verde.
     fn published_header(&self) -> Option<Vec<u8>> {
         unsafe {
@@ -376,12 +434,22 @@ unsafe fn gpu_path(mft: &IMFTransform, device: &ID3D11Device, name: &str, vendor
     Ok(Path::Gpu { events: mft.cast()?, _mgr: mgr, vendor })
 }
 
-/// Encoders H.264 de la placa que captura (importa en notebooks con dos GPUs), con nombre y fabricante.
-unsafe fn gpu_encoders(luid: LUID) -> Result<Vec<(IMFActivate, String, Option<String>)>> {
+fn subtype(codec: Codec) -> GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::H265 => MFVideoFormat_HEVC,
+    }
+}
+
+/// Un encoder de la placa, con nombre y fabricante.
+type GpuEncoder = (IMFActivate, String, Option<String>);
+
+/// Encoders `codec` de la placa que captura (importa en notebooks con dos GPUs).
+unsafe fn gpu_encoders(luid: LUID, codec: Codec) -> Result<Vec<GpuEncoder>> {
     // Prueba: en una placa que no existe la búsqueda falla, y se tiene que seguir con el procesador.
-    let luid = if skip_gpu() { LUID { LowPart: u32::MAX, HighPart: i32::MAX } } else { luid };
+    let luid = if skip_gpu(codec) { LUID { LowPart: u32::MAX, HighPart: i32::MAX } } else { luid };
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
-    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype(codec) };
     let mut attrs = None;
     MFCreateAttributes(&mut attrs, 1)?;
     let attrs = attrs.unwrap();
@@ -415,14 +483,15 @@ unsafe fn gpu_encoders(luid: LUID) -> Result<Vec<(IMFActivate, String, Option<St
     Ok(v)
 }
 
-/// Con `devtools`, la variable CLIPPY_CPU_ENCODER hace que no se encuentre ningún encoder en la placa.
+/// Con `devtools`, la variable CLIPPY_CPU_ENCODER hace que no se encuentre ningún encoder en la placa, y
+/// CLIPPY_NO_H265_ENCODER, ninguno H.265 (como en una placa que no lo tiene).
 #[cfg(feature = "devtools")]
-fn skip_gpu() -> bool {
-    std::env::var_os("CLIPPY_CPU_ENCODER").is_some()
+fn skip_gpu(codec: Codec) -> bool {
+    std::env::var_os("CLIPPY_CPU_ENCODER").is_some() || (codec == Codec::H265 && std::env::var_os("CLIPPY_NO_H265_ENCODER").is_some())
 }
 
 #[cfg(not(feature = "devtools"))]
-fn skip_gpu() -> bool {
+fn skip_gpu(_: Codec) -> bool {
     false
 }
 
@@ -524,8 +593,20 @@ fn nals(d: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-fn nal_type(n: &[u8]) -> u8 {
-    n[0] & 0x1f
+/// Tipo de NAL: en H.264, los 5 bits bajos del primer byte; en H.265, los 6 que siguen al primero.
+fn nal_type(n: &[u8], codec: Codec) -> u8 {
+    match codec {
+        Codec::H264 => n[0] & 0x1f,
+        Codec::H265 => (n[0] >> 1) & 0x3f,
+    }
+}
+
+/// ¿El NAL `t` tiene imagen? H.264: 1 a 5. H.265: 0 a 31.
+fn is_picture(t: u8, codec: Codec) -> bool {
+    match codec {
+        Codec::H264 => (1..=5).contains(&t),
+        Codec::H265 => t <= 31,
+    }
 }
 
 /// ¿Empieza con un código de inicio (00 00 01 o 00 00 00 01)?
@@ -533,16 +614,44 @@ fn is_annex_b(d: &[u8]) -> bool {
     d.starts_with(&[0, 0, 1]) || d.starts_with(&[0, 0, 0, 1])
 }
 
-/// ¿Hay una imagen IDR (NAL 5)?
-fn is_keyframe(d: &[u8]) -> bool {
-    nals(d).iter().any(|n| nal_type(n) == 5)
+/// Dónde empieza el código de inicio del primer NAL con imagen, y su tipo. Los encabezados (SPS, PPS, SEI; en H.265
+/// también VPS) van antes: se lee hasta ahí y no la imagen entera, que es casi todo el paquete.
+fn first_picture(d: &[u8], codec: Codec) -> Option<(usize, u8)> {
+    let mut i = 0;
+    while i + 3 < d.len() {
+        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
+            let t = nal_type(&d[i + 3..], codec);
+            if is_picture(t, codec) {
+                return Some((i, t));
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
-/// SPS (7) y PPS (8), para el encabezado del MP4.
-fn param_sets(d: &[u8]) -> Vec<u8> {
+/// ¿Se puede empezar un clip en una imagen de tipo `t`? H.264: IDR (5). H.265: IDR (19, 20) y, si el encoder no usa
+/// B-frames (`rasl` en false), también CRA y BLA (16 a 21): sin imágenes RASL, todas arrancan limpias.
+fn starts_clean(t: u8, codec: Codec, rasl: bool) -> bool {
+    match codec {
+        Codec::H264 => t == 5,
+        Codec::H265 => matches!(t, 19 | 20) || ((16..=21).contains(&t) && !rasl),
+    }
+}
+
+/// Encabezados del video para el MP4 (van antes de la imagen): H.264 SPS y PPS (7, 8); H.265 VPS, SPS y PPS (32 a 34).
+fn param_sets(d: &[u8], codec: Codec) -> Vec<u8> {
+    let headers = &d[..first_picture(d, codec).map_or(d.len(), |(i, _)| i)];
     let mut v = Vec::new();
-    for n in nals(d) {
-        if matches!(nal_type(n), 7 | 8) {
+    for n in nals(headers) {
+        let t = nal_type(n, codec);
+        let param = match codec {
+            Codec::H264 => matches!(t, 7 | 8),
+            Codec::H265 => (32..=34).contains(&t),
+        };
+        if param {
             v.extend_from_slice(&[0, 0, 0, 1]);
             v.extend_from_slice(n);
         }

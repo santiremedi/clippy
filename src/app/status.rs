@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::log::app_dir;
-use crate::record::Device;
+use crate::record::Encoding;
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct Status {
     /// Con qué está grabando (None: en pausa o todavía arrancando).
-    pub device: Option<Device>,
+    pub encoding: Option<Encoding>,
     /// Por qué no puede grabar (se reintenta solo).
     pub error: Option<String>,
 }
